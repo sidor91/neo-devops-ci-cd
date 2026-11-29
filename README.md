@@ -30,3 +30,17 @@ with connection.cursor() as cursor:
 ```
 
 Очікувана назва бази з `.env.example` — `lesson4`. Щоб зупинити сервіси, виконайте `docker compose down`. Наступний `docker compose up -d` використає дані з іменованого тому `postgres_data`.
+
+## Тема 5 · VPC у Terraform
+
+Модуль [`terraform/modules/vpc`](terraform/modules/vpc) описує VPC `10.0.0.0/16` з трьома публічними та трьома приватними підмережами у `us-west-2`. Публічні підмережі мають маршрут через Internet Gateway. Приватні підмережі використовують спільний NAT Gateway з Elastic IP у першій публічній підмережі.
+
+Щоб перевірити конфігурацію без доступу до AWS, виконайте з кореня репозиторію:
+
+```sh
+terraform -chdir=terraform init -backend=false
+terraform -chdir=terraform fmt -check -recursive
+terraform -chdir=terraform validate
+```
+
+Для `terraform plan` потрібні налаштовані облікові дані AWS та наявний S3-бакет у `eu-central-1`, указаний у [`backend.tf`](terraform/backend.tf). Спочатку виконайте `terraform -chdir=terraform init`.
