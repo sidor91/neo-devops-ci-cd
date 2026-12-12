@@ -155,6 +155,8 @@ $(terraform output -raw jenkins_url_command)   # http://<hostname ELB Jenkins>
 terraform output -raw jenkins_admin_password
 ```
 
+Якщо браузер примусово відкриває адресу балансувальника через HTTPS (режим HTTPS-Only у Chrome), відкрийте Jenkins через `kubectl port-forward -n jenkins svc/jenkins 8080:80` за адресою `http://localhost:8080`.
+
 1. Відкрийте URL Jenkins і увійдіть як `admin` з паролем із `terraform output`.
 2. Job `django-app-ci` уже створено через JCasC. Відкрийте його і натисніть **Build with Parameters → Build**. Значення параметрів за замовчуванням задав Terraform. Далі job запускатиметься сам після нових комітів у `lesson-8-9`.
 3. У логах збірки мають бути етапи `Build & Push` (Kaniko пушить образ в ECR) і `Update GitOps repo` (коміт у `neo-devops-gitops`).
@@ -175,6 +177,8 @@ $(terraform output -raw argocd_url_command)   # http://<hostname ELB Argo CD>
 terraform output -raw argocd_admin_password
 ```
 
+Так само можна скористатися `kubectl port-forward -n argocd svc/argo-cd-argocd-server 8081:80` і `http://localhost:8081`.
+
 Увійдіть як `admin`. Application `django-app` має бути в стані **Synced** і **Healthy**, а в його параметрах видно поточний `image.tag`. Після кожної збірки Jenkins Argo CD протягом хвилини показує новий коміт GitOps-репозиторію і перезапускає поди з новим образом.
 
 Те саме з консолі:
@@ -189,6 +193,54 @@ kubectl get pods,svc,hpa -n django-app
 LB_HOST=$(kubectl get svc django-app -n django-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
 curl -fsS "http://$LB_HOST/"   # Django is running.
 ```
+
+## Результати перевірки
+
+Перевірено 12.12.2026 у кластері `lesson-8-9-eks` (Kubernetes 1.37, дві ноди `c7i-flex.large`):
+
+- `terraform apply` встановив Jenkins (чарт 5.15.5) і Argo CD (чарт 10.20.9). Job `django-app-ci` і облікові дані `github-token` з'явилися в Jenkins автоматично через JCasC, без ручного налаштування.
+- **Збірка #1** запустилася сама через pollSCM одразу після старту Jenkins. Kaniko зібрав образ і запушив його в ECR як `1-97fba9e`. Права на ECR він отримав через EKS Pod Identity, без ключів доступу. Jenkins закомітив тег у `neo-devops-gitops` (`150a1ce`).
+- **Збірка #2** запустилася сама після push коміту `5f339da` у `lesson-8-9` («Started by an SCM change») і тривала 25 секунд. Образ `2-5f339da` потрапив в ECR, коміт `7da7eae` — у `main` GitOps-репозиторію.
+- **Argo CD** через ~30 секунд після коміту Jenkins показав `Synced` до `main (7da7eae)` і `Healthy`, а Deployment перейшов на образ `lesson-8-9-ecr:2-5f339da` без ручного sync.
+- Два поди Django і под PostgreSQL у стані `Running`, PVC на `gp3` у стані `Bound`, HPA 2–6 подів. `curl http://<hostname ELB>/` повертає `Django is running.`
+
+### Скриншоти
+
+Номер AWS-акаунта на скриншотах терміналу замінено на `<ACCOUNT_ID>`.
+
+**Ресурси Terraform**
+
+![terraform output](docs/screenshots/01-terraform.png)
+
+**Ноди EKS, Jenkins і Argo CD**
+
+![Ноди та поди Jenkins і Argo CD](docs/screenshots/02-cluster.png)
+
+**Jenkins: Stage View job `django-app-ci`** — обидві збірки успішні, етапи `Build & Push` і `Update GitOps repo`
+
+![Jenkins Stage View](docs/screenshots/07-jenkins-stage-view.png)
+
+**Jenkins: лог збірки #2** — запуск через SCM, push образу Kaniko в ECR, коміт і push у GitOps-репозиторій
+
+![Лог збірки Jenkins](docs/screenshots/08-jenkins-build.png)
+
+**Образи в ECR**
+
+![Образи в ECR](docs/screenshots/03-ecr.png)
+
+**Коміти Jenkins у GitOps-репозиторії**
+
+![Коміти в neo-devops-gitops](docs/screenshots/04-gitops.png)
+
+**Argo CD: Application `django-app` синхронізовано з комітом Jenkins**
+
+![Argo CD UI](docs/screenshots/09-argocd-ui.png)
+
+![Argo CD з консолі](docs/screenshots/05-argocd-cli.png)
+
+**Доступ до Django через LoadBalancer**
+
+![curl до ELB](docs/screenshots/06-curl.png)
 
 ## 4. Видалення ресурсів
 
