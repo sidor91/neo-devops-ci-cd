@@ -39,11 +39,11 @@ flowchart LR
 | `s3-backend` | S3-бакет і таблиця DynamoDB для стану Terraform (`eu-central-1`), ключ `lesson-8-9/terraform.tfstate`. |
 | `vpc` | VPC `10.0.0.0/16` у `us-west-2`: три публічні та три приватні підмережі, Internet Gateway, NAT Gateway. |
 | `ecr` | Репозиторій `lesson-8-9-ecr` зі скануванням образів під час push. |
-| `eks` | Кластер `lesson-8-9-eks`, дві ноди `t3.medium` у приватних підмережах, аддони `vpc-cni`, `kube-proxy`, `coredns`, `metrics-server`, `eks-pod-identity-agent`. У `aws_ebs_csi_driver.tf` — драйвер EBS CSI з роллю через Pod Identity і StorageClass `gp3` за замовчуванням. |
+| `eks` | Кластер `lesson-8-9-eks`, дві ноди `c7i-flex.large` у приватних підмережах, аддони `vpc-cni`, `kube-proxy`, `coredns`, `metrics-server`, `eks-pod-identity-agent`. У `aws_ebs_csi_driver.tf` — драйвер EBS CSI з роллю через Pod Identity і StorageClass `gp3` за замовчуванням. |
 | `jenkins` | Namespace `jenkins`, Secret з токеном GitHub, IAM-роль агентів з правом push в ECR, Helm-реліз `jenkins/jenkins`. Через JCasC створюються облікові дані `github-token` і pipeline-job `django-app-ci`. |
 | `argo_cd` | Helm-реліз `argo/argo-cd`; namespace `django-app` і Secret застосунку; Helm-реліз локального чарта `charts/`, який створює репозиторій і Application `django-app` в Argo CD. |
 
-Ноди `t3.medium`, бо на `t3.small` вміщується лише 11 подів, а Jenkins, Argo CD, Django з PostgreSQL і системні поди разом потребують близько 30.
+Ноди `c7i-flex.large` (2 vCPU, 4 GiB, до 29 подів). На `t3.small` вміщується лише 11 подів, а Jenkins, Argo CD, Django з PostgreSQL і системні поди разом потребують близько 30. `t3.medium` недоступний в акаунтах на плані AWS Free Tier, а `c7i-flex.large` доступний.
 
 ## Структура
 
@@ -113,6 +113,31 @@ terraform apply lesson-8-9.tfplan
 ```
 
 Якщо бакета зі стейтами ще немає, спочатку створіть його так, як описано в [README уроку 7](../lesson-7/README.md#перший-запуск-бекенд-стейтів).
+
+Якщо бакет і таблиця вже існують з попередніх уроків, а стан `lesson-8-9` порожній, імпортуйте їх, інакше `apply` спробує створити їх повторно. Звичайний `terraform import` тут не спрацює, бо провайдери Kubernetes і Helm залежать від ще не створеного кластера, тому використовуються блоки `import`:
+
+```sh
+cat > imports_tmp.tf <<'EOF'
+import {
+  to = module.s3_backend.aws_s3_bucket.terraform_state
+  id = "neo-devops-tfstate-e7d16225c574d2f8"
+}
+import {
+  to = module.s3_backend.aws_s3_bucket_versioning.terraform_state_versioning
+  id = "neo-devops-tfstate-e7d16225c574d2f8"
+}
+import {
+  to = module.s3_backend.aws_s3_bucket_ownership_controls.terraform_state_ownership
+  id = "neo-devops-tfstate-e7d16225c574d2f8"
+}
+import {
+  to = module.s3_backend.aws_dynamodb_table.terraform_locks
+  id = "terraform-locks"
+}
+EOF
+terraform apply -target=module.s3_backend   # 4 to import, 0 to add
+rm imports_tmp.tf
+```
 
 Створення кластера займає близько 15 хвилин, установка Jenkins — ще 3–5 хвилин, бо під час першого старту він завантажує плагіни.
 

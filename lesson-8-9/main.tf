@@ -99,8 +99,9 @@ module "eks" {
   subnet_ids         = concat(module.vpc.private_subnets, module.vpc.public_subnets)
   node_subnet_ids    = module.vpc.private_subnets
 
-  # Jenkins, Argo CD і Django разом не вміщуються на t3.small (ліміт 11 подів на ноду)
-  instance_types = ["t3.medium"]
+  # Jenkins, Argo CD і Django разом не вміщуються на t3.small (ліміт 11 подів на ноду).
+  # c7i-flex.large: 2 vCPU, 4 GiB, до 29 подів; доступний і в акаунтах AWS Free Tier, де t3.medium заборонено
+  instance_types = ["c7i-flex.large"]
   desired_size   = 2
   min_size       = 2
   max_size       = 3
