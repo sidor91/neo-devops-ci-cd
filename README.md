@@ -5,3 +5,4 @@
 - [Урок 5 · IaC (Terraform)](lesson-5/) — інфраструктура AWS для S3, DynamoDB, VPC і ECR.
 - [Урок 7 · Kubernetes і Helm](lesson-7/) — кластер EKS, ECR і Helm-чарт Django з HPA.
 - [Урок 8–9 · Jenkins, Argo CD і CI/CD](lesson-8-9/) — Jenkins (Kaniko) пушить образ в ECR і оновлює GitOps-репозиторій, Argo CD синхронізує кластер.
+- [Урок 10 · Terraform-модуль для баз даних](lesson-10/) — модуль `rds`: звичайний RDS або Aurora-кластер за прапором `use_aurora`, з Subnet Group, Security Group і Parameter Group.

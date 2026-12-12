@@ -1,0 +1,18 @@
+# Кастомна конфігурація Helm-чарта argo/argo-cd
+configs:
+  params:
+    # TLS не потрібен усередині кластера: UI відкривається через HTTP LoadBalancer
+    server.insecure: true
+  cm:
+    # Як часто Argo CD перевіряє Git на нові коміти
+    timeout.reconciliation: 60s
+
+server:
+  service:
+    type: LoadBalancer
+
+# Компоненти, які не потрібні для цього завдання
+dex:
+  enabled: false
+notifications:
+  enabled: false
