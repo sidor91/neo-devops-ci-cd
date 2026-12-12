@@ -20,6 +20,7 @@ lesson-7/
 ├── backend.tf             # Бекенд S3 + DynamoDB
 ├── variables.tf           # ARN для доступу до ECR, версія Kubernetes
 ├── outputs.tf             # URL ECR, ID VPC і підмереж, дані кластера
+├── docs/screenshots/      # Скриншоти перевірки
 ├── modules/
 │   ├── s3-backend/        # S3-бакет зі стейтами та таблиця блокувань
 │   ├── vpc/               # VPC, підмережі, Internet Gateway, NAT, маршрути
@@ -173,6 +174,40 @@ kubectl delete pod load-generator
 - у контейнері Django є змінні `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_HOST`, `POSTGRES_PORT` і `DJANGO_ALLOWED_HOSTS` з ConfigMap, `migrate --check` проходить;
 - `curl http://<hostname ELB>/` повертає `Django is running.`;
 - під навантаженням HPA збільшив кількість подів 2 → 4 → 6 (CPU до 419% від запиту при цілі 70%) і не перевищив максимум. Через ~5 хвилин після зупинки навантаження кількість подів повернулася до 2.
+
+### Скриншоти
+
+Скриншоти зроблено з реального виводу команд у розгорнутому кластері. Номер AWS-акаунта замінено на `<ACCOUNT_ID>`.
+
+**Ресурси Terraform**
+
+![terraform output](docs/screenshots/01-terraform.png)
+
+**Ноди EKS і системні поди**
+
+![Ноди та поди kube-system](docs/screenshots/02-cluster.png)
+
+**Образ Django в ECR**
+
+![Образ в ECR](docs/screenshots/03-ecr.png)
+
+**Helm-реліз: Deployment, StatefulSet, Service, HPA, PVC і поди**
+
+![helm list і ресурси кластера](docs/screenshots/04-helm.png)
+
+**ConfigMap підключено до Django через envFrom**
+
+![ConfigMap і змінні в поді](docs/screenshots/05-configmap.png)
+
+**Доступ через LoadBalancer**
+
+![curl до ELB](docs/screenshots/06-curl.png)
+
+![Сторінка Django у браузері](docs/screenshots/08-browser.png)
+
+**HPA масштабує поди 2 → 4 → 6 під навантаженням**
+
+![HPA під навантаженням](docs/screenshots/07-hpa.png)
 
 ## 5. Видалення ресурсів
 
