@@ -1,0 +1,57 @@
+# Образ Django з ECR: <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/lesson-7-ecr
+image:
+  repository: ""
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+# Початкова кількість подів; далі кількістю керує HPA
+replicaCount: 2
+
+containerPort: 8000
+
+service:
+  type: LoadBalancer
+  port: 80
+
+# Змінні середовища з уроку 4, що потрапляють у ConfigMap
+config:
+  DJANGO_ALLOWED_HOSTS: "*" # hostname LoadBalancer стає відомий лише після створення Service
+  POSTGRES_DB: lesson4
+  POSTGRES_USER: django
+  POSTGRES_PORT: "5432"
+  # POSTGRES_HOST за замовчуванням — Service PostgreSQL із цього чарту
+
+# Секрети не зберігаються у ConfigMap. Порожнє значення — згенерувати один раз і зберегти між upgrade
+secrets:
+  djangoSecretKey: ""
+  postgresPassword: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+postgresql:
+  enabled: true
+  image: postgres:17
+  storage:
+    size: 1Gi
+    # Чарт створює StorageClass gp3 на драйвері EBS CSI; або вкажіть наявний у storageClassName
+    createStorageClass: true
+    storageClassName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
