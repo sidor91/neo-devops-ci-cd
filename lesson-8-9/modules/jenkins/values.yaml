@@ -1,0 +1,86 @@
+# Конфігурація Helm-чарта jenkins/jenkins. Файл обробляє templatefile() у jenkins.tf,
+# тому посилання на секрети JCasC записано як $${...}.
+controller:
+  serviceType: LoadBalancer
+  servicePort: 80
+  targetPort: 8080
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 768Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+
+  # Плагіни понад стандартні kubernetes, workflow-aggregator, git і configuration-as-code
+  additionalPlugins:
+    - job-dsl:latest
+    - pipeline-stage-view:latest
+
+  # Секрет із токеном GitHub монтується в контролер і доступний у JCasC
+  additionalExistingSecrets:
+    - name: github-credentials
+      keyName: username
+    - name: github-credentials
+      keyName: token
+
+  JCasC:
+    configScripts:
+      credentials: |
+        credentials:
+          system:
+            domainCredentials:
+              - credentials:
+                  - usernamePassword:
+                      scope: GLOBAL
+                      id: github-token
+                      description: GitHub token для push у GitOps-репозиторій
+                      username: "$${github-credentials-username}"
+                      password: "$${github-credentials-token}"
+      jobs: |
+        jobs:
+          - script: |
+              pipelineJob('django-app-ci') {
+                description('Збирає Django-образ через Kaniko, пушить в ECR і оновлює тег у GitOps-репозиторії')
+                parameters {
+                  stringParam('ECR_REPOSITORY', '${ecr_repository_url}', 'Репозиторій ECR для образу')
+                  stringParam('GITOPS_REPO_URL', '${gitops_repo_url}', 'GitOps-репозиторій із Helm-чартом')
+                  stringParam('GITOPS_BRANCH', '${gitops_branch}', 'Гілка GitOps-репозиторію')
+                  stringParam('GITOPS_VALUES_FILE', '${gitops_values_file}', 'values.yaml, у якому оновлюється image.tag')
+                }
+                properties {
+                  disableConcurrentBuilds()
+                  pipelineTriggers {
+                    triggers {
+                      pollSCM {
+                        scmpoll_spec('H/5 * * * *')
+                      }
+                    }
+                  }
+                }
+                definition {
+                  cpsScm {
+                    scm {
+                      git {
+                        remote {
+                          url('${source_repo_url}')
+                        }
+                        branch('*/${source_branch}')
+                      }
+                    }
+                    scriptPath('${jenkinsfile_path}')
+                    lightweight(true)
+                  }
+                }
+              }
+
+# Поди-агенти отримують цей ServiceAccount, а з ним — IAM-роль для push в ECR
+serviceAccountAgent:
+  create: true
+  name: ${agent_service_account}
+
+persistence:
+  enabled: true
+  storageClass: ${storage_class}
+  size: 8Gi

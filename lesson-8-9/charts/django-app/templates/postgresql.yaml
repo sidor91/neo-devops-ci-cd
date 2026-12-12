@@ -1,0 +1,97 @@
+{{- if .Values.postgresql.enabled }}
+{{- if and .Values.postgresql.storage.createStorageClass (not .Values.postgresql.storage.storageClassName) }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: {{ include "django-app.storageClassName" . }}
+  labels:
+    {{- include "django-app.labels" . | nindent 4 }}
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "django-app.postgresName" . }}
+  labels:
+    {{- include "django-app.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "django-app.postgresSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: postgresql
+      port: {{ .Values.config.POSTGRES_PORT | int }}
+      targetPort: postgresql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "django-app.postgresName" . }}
+  labels:
+    {{- include "django-app.labels" . | nindent 4 }}
+    {{- include "django-app.postgresSelectorLabels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "django-app.postgresName" . }}
+  replicas: 1
+  # helm uninstall видаляє і PVC з томом EBS
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Delete
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      {{- include "django-app.postgresSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "django-app.postgresSelectorLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: postgresql
+          image: {{ .Values.postgresql.image }}
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "django-app.fullname" . }}-config
+                  key: POSTGRES_DB
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "django-app.fullname" . }}-config
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "django-app.secretName" . }}
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA # каталог усередині тому, бо корінь EBS містить lost+found
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with include "django-app.storageClassName" . }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgresql.storage.size }}
+{{- end }}

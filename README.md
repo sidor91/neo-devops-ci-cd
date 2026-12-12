@@ -4,3 +4,4 @@
 - [Урок 4 · Docker](lesson-4/) — Django, PostgreSQL та Nginx у Docker Compose.
 - [Урок 5 · IaC (Terraform)](lesson-5/) — інфраструктура AWS для S3, DynamoDB, VPC і ECR.
 - [Урок 7 · Kubernetes і Helm](lesson-7/) — кластер EKS, ECR і Helm-чарт Django з HPA.
+- [Урок 8–9 · Jenkins, Argo CD і CI/CD](lesson-8-9/) — Jenkins (Kaniko) пушить образ в ECR і оновлює GitOps-репозиторій, Argo CD синхронізує кластер.

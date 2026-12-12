@@ -1,0 +1,16 @@
+# Git-репозиторії, які Argo CD має знати (публічні — без облікових даних)
+repositories: []
+#  - name: gitops
+#    url: https://github.com/<user>/<repo>.git
+
+# Applications, які Argo CD синхронізує автоматично
+applications: []
+#  - name: django-app
+#    repoURL: https://github.com/<user>/<repo>.git
+#    targetRevision: main
+#    path: charts/django-app
+#    namespace: django-app
+#    helm:
+#      parameters:
+#        - name: image.repository
+#          value: <ACCOUNT_ID>.dkr.ecr.us-west-2.amazonaws.com/lesson-8-9-ecr
