@@ -202,6 +202,13 @@ Aurora масштабує сховище сама, тому ці змінні н
 - **`instance_class`, параметри, `multi_az`, `aurora_replica_count`**: зміни застосовуються на місці.
 - **`engine_version`**: нова мінорна версія встановлюється на місці з коротким простоєм. Мажорне оновлення (наприклад, 16 → 17) AWS дозволяє лише з `allow_major_version_upgrade`, якого модуль не вмикає, тому для нього краще створити нову базу й перенести дані.
 
+## Обмеження AWS Free plan
+
+На акаунтах AWS із Free plan:
+
+- RDS працює з `db.t3.micro` або `db.t4g.micro` і `backup_retention_period = 1`. Це значення модуля за замовчуванням.
+- Aurora можна створити лише в режимі [express configuration](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html). Інакше AWS повертає `FreeTierRestrictionError: To use Aurora clusters with free plan accounts you need to set WithExpressConfiguration`. Провайдер Terraform AWS (перевірено 6.75) цього параметра не має, тому з `use_aurora = true` модуль потребує акаунта з платним планом.
+
 ## Перевірка без AWS
 
 ```sh

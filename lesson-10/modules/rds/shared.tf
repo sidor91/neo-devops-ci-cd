@@ -86,11 +86,16 @@ resource "aws_db_subnet_group" "this" {
 # --- Security Group ---
 
 resource "aws_security_group" "this" {
-  name        = "${var.name}-db-sg"
+  name        = "${var.name}-sg"
   description = "Access to database ${var.name}"
   vpc_id      = var.vpc_id
 
-  tags = merge(local.tags, { Name = "${var.name}-db-sg" })
+  tags = merge(local.tags, { Name = "${var.name}-sg" })
+
+  # Групу, підключену до бази, не можна видалити першою: спочатку створюється нова
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "cidr" {

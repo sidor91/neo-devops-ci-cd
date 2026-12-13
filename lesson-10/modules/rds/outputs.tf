@@ -1,6 +1,6 @@
 output "type" {
   description = "Що створено: aurora або rds"
-  value       = var.use_aurora ? "aurora" : "rds"
+  value       = one(aws_rds_cluster.this[*].id) != null ? "aurora" : (one(aws_db_instance.this[*].id) != null ? "rds" : null)
 }
 
 output "identifier" {
@@ -25,12 +25,12 @@ output "reader_endpoint" {
 
 output "port" {
   description = "Порт бази даних"
-  value       = local.port
+  value       = var.use_aurora ? one(aws_rds_cluster.this[*].port) : one(aws_db_instance.this[*].port)
 }
 
 output "engine" {
   description = "Engine бази: postgres, mysql, aurora-postgresql або aurora-mysql"
-  value       = local.engine
+  value       = var.use_aurora ? one(aws_rds_cluster.this[*].engine) : one(aws_db_instance.this[*].engine)
 }
 
 output "engine_version" {
@@ -40,17 +40,17 @@ output "engine_version" {
 
 output "instance_class" {
   description = "Клас інстансу (інстансів) бази"
-  value       = local.instance_class
+  value       = var.use_aurora ? one(aws_rds_cluster_instance.writer[*].instance_class) : one(aws_db_instance.this[*].instance_class)
 }
 
 output "db_name" {
   description = "Назва бази даних"
-  value       = var.db_name
+  value       = var.use_aurora ? one(aws_rds_cluster.this[*].database_name) : one(aws_db_instance.this[*].db_name)
 }
 
 output "username" {
   description = "Ім'я головного користувача"
-  value       = var.username
+  value       = var.use_aurora ? one(aws_rds_cluster.this[*].master_username) : one(aws_db_instance.this[*].username)
 }
 
 output "password" {

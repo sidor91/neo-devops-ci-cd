@@ -124,7 +124,7 @@ terraform apply -target=module.vpc -target=module.rds -var use_aurora=true
 terraform output db_type db_engine db_endpoint db_reader_endpoint db_cluster_parameter_group_name
 ```
 
-RDS створюється приблизно за 5–7 хвилин, Aurora — за 10–15 хвилин. Перевірка параметрів:
+RDS створюється приблизно за 10 хвилин, Aurora — за 10–15 хвилин. На акаунті AWS Free plan Aurora не створиться: див. [результати перевірки](#результати-перевірки). Перевірка параметрів:
 
 ```sh
 aws rds describe-db-parameters --region us-west-2 \
@@ -145,7 +145,36 @@ kubectl run psql --rm -it --image=postgres:17 --restart=Never -- \
 
 ## Результати перевірки
 
-_Буде заповнено після перевірки в AWS._
+Перевірено 13.12.2026 в `us-west-2`, Terraform 1.17.2, провайдер AWS 6.75.0. Запускалися лише VPC і база: `-target=module.vpc -target=module.rds`.
+
+- **`terraform test`** у `modules/rds`: 6 із 6 сценаріїв пройшли.
+- **`use_aurora = false`**: модуль створив інстанс `lesson-10-db` (PostgreSQL 17.9, `db.t3.micro`, `gp3`, шифрування, без публічного доступу) за 9 хвилин. Разом з ним з'явилися:
+  - DB Subnet Group із трьох приватних підмереж;
+  - Security Group `lesson-10-db-sg`, що відкриває лише TCP 5432 для `10.0.0.0/16`;
+  - Parameter Group `lesson-10-db-postgres17` у стані `in-sync` з параметрами `max_connections=150` (static, `pending-reboot`), `log_statement=ddl` і `work_mem=4096` (dynamic, `immediate`).
+- **Перемикання на `use_aurora = true`**: `terraform plan` показав, що інстанс RDS видаляється, subnet group і security group лишаються ті самі, parameter group пересоздається із сімейством `aurora-postgresql17`, а створюються cluster parameter group, `aws_rds_cluster` і writer `db.t4g.medium`.
+- **Aurora на акаунті AWS Free plan**: `apply` видалив інстанс RDS, створив обидві parameter groups, але AWS відхилив `CreateDBCluster` з помилкою `FreeTierRestrictionError`. На Free plan Aurora дозволена лише в режимі [express configuration](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html) (`--with-express-configuration` в AWS CLI і CloudFormation), а провайдер Terraform AWS 6.75 цього параметра не підтримує. На акаунті з платним планом модуль створює кластер без змін у коді. Конфігурацію Aurora перевіряють `terraform plan` і `terraform test`.
+- Після перевірки всі ресурси видалено через `terraform destroy -target=module.rds -target=module.vpc`.
+
+### Скриншоти
+
+Номер AWS-акаунта на скриншотах замінено на `<ACCOUNT_ID>`.
+
+**`use_aurora = false`: виводи Terraform та інстанс RDS**
+
+![Інстанс RDS](docs/screenshots/01-rds-instance.png)
+
+**Parameter Group, DB Subnet Group і Security Group**
+
+![Спільні ресурси модуля](docs/screenshots/02-rds-shared.png)
+
+**`terraform plan` при перемиканні на `use_aurora = true`**
+
+![План перемикання на Aurora](docs/screenshots/03-switch-plan.png)
+
+**`terraform apply` з `use_aurora = true` на акаунті Free plan**
+
+![Обмеження Free plan для Aurora](docs/screenshots/04-aurora-free-plan.png)
 
 ## Видалення ресурсів
 
