@@ -9,3 +9,6 @@ __pycache__/
 *.tfstate.*
 *.tfplan
 *.tfvars
+
+# Архіви для здачі ДЗ
+*.zip
