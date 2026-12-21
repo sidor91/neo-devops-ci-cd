@@ -1,0 +1,7 @@
+# Скопіюйте у terraform.tfvars (файл у .gitignore) і заповніть значення.
+
+# ARN користувача або ролі IAM з доступом до образів ECR
+ecr_access_principal_arn = "arn:aws:iam::<ACCOUNT_ID>:user/<USER>"
+
+# GitHub fine-grained token з правом Contents: Read and write на GitOps-репозиторій
+github_token = "<GITHUB_TOKEN>"

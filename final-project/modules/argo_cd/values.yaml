@@ -1,0 +1,21 @@
+# Кастомна конфігурація Helm-чарта argo/argo-cd
+
+# Короткі імена компонентів: сервіс UI називається argocd-server
+fullnameOverride: argocd
+
+configs:
+  cm:
+    # Як часто Argo CD перевіряє Git на нові коміти
+    timeout.reconciliation: 60s
+
+server:
+  # UI доступний лише всередині кластера, TLS із самопідписаним сертифікатом Argo CD:
+  # kubectl port-forward svc/argocd-server 8081:443 -n argocd → https://localhost:8081
+  service:
+    type: ClusterIP
+
+# Компоненти, які не потрібні для цього завдання
+dex:
+  enabled: false
+notifications:
+  enabled: false

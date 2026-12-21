@@ -1,0 +1,88 @@
+# Конфігурація Helm-чарта prometheus-community/kube-prometheus-stack.
+# Файл обробляє templatefile() у monitoring.tf.
+
+# Control plane EKS керує AWS: etcd, scheduler і controller-manager недоступні для скрейпу,
+# а kube-proxy слухає метрики лише на 127.0.0.1. Без цього в Prometheus висіли б цілі в стані down.
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+# Нотифікації не налаштовуються, тому Alertmanager не потрібен. Алерти видно в Prometheus (вкладка Alerts).
+alertmanager:
+  enabled: false
+
+prometheus:
+  # Сервіс kube-prometheus-stack-prometheus:
+  # kubectl port-forward svc/kube-prometheus-stack-prometheus 9090:9090 -n monitoring
+  prometheusSpec:
+    retention: ${retention}
+    # Збирати ServiceMonitor і PodMonitor з усіх namespace, а не лише з міткою релізу
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: ${storage_class}
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: ${prometheus_storage_size}
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+grafana:
+  # Сервіс називається grafana: kubectl port-forward svc/grafana 3000:80 -n monitoring
+  fullnameOverride: grafana
+  admin:
+    existingSecret: ${grafana_admin_secret}
+    userKey: admin-user
+    passwordKey: admin-password
+  service:
+    type: ClusterIP
+    port: 80
+  persistence:
+    enabled: true
+    storageClassName: ${storage_class}
+    size: 2Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 384Mi
+  # Дашборди kube-prometheus-stack (Kubernetes / Compute Resources, Nodes тощо) підключаються автоматично
+  defaultDashboardsTimezone: browser
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
