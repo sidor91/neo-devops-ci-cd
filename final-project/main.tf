@@ -217,6 +217,8 @@ module "monitoring" {
 
   namespace     = "monitoring"
   storage_class = module.eks.storage_class_name
+  cluster_name  = module.eks.cluster_name
+  region        = "us-west-2"
 
   depends_on = [module.eks]
 }

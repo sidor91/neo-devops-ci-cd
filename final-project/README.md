@@ -82,7 +82,7 @@ final-project/
 │   ├── rds/                # RDS або Aurora, Subnet Group, Security Group, Parameter Group
 │   ├── jenkins/            # Helm-реліз Jenkins, IAM-роль агентів, job через JCasC
 │   ├── argo_cd/            # Helm-реліз Argo CD і чарт charts/ з Application і репозиторієм
-│   └── monitoring/         # Helm-реліз kube-prometheus-stack (Prometheus, Grafana)
+│   └── monitoring/         # Helm-реліз kube-prometheus-stack (Prometheus, Grafana) і очищення під час destroy
 │
 ├── charts/
 │   └── django-app/         # Helm-чарт застосунку: Deployment, Service, ConfigMap, HPA
@@ -98,7 +98,7 @@ final-project/
 
 ## Вимоги
 
-- Terraform ≥ 1.10 (перевірено на 1.17.2), AWS CLI v2, kubectl, Helm 3 (лише для `helm lint`).
+- Terraform ≥ 1.10 (перевірено на 1.17.2), AWS CLI v2, kubectl (потрібен і самому Terraform під час `destroy` модуля `monitoring`), Helm (лише для `helm lint`).
 - Користувач AWS з правами на S3, DynamoDB, EC2/VPC, IAM, ECR, EKS і RDS. Перевірялося під користувачем з `AdministratorAccess` (профіль `AWS_PROFILE=neo-admin`). Хто створив кластер, той стає його адміністратором у EKS, тож `kubectl` і `terraform destroy` запускайте від того самого користувача.
 - Квота On-Demand Standard vCPU у `us-west-2` — щонайменше 8 (4 ноди по 2 vCPU).
 - GitHub fine-grained token з правом **Contents: Read and write** на репозиторій `neo-devops-gitops`.
@@ -182,10 +182,11 @@ kubectl logs -n kube-system deploy/cluster-autoscaler-aws-cluster-autoscaler --t
 - **Доступ через `kubectl port-forward`** з розділів 3–4: Jenkins (`:8080`), Argo CD (`:8081`, HTTPS), Grafana (`:3000`) і Prometheus (`:9090`) відповідають.
 - **CI/CD**: job `django-app-ci` у Jenkins пройшов усі стадії, образ `final-project-ecr:2-819435b` з'явився в ECR, Jenkins закомітив тег у GitOps-репозиторій, Argo CD показує `Synced` / `Healthy`, Deployment використовує цей образ.
 - **Застосунок і база**: `http://<LoadBalancer>/` повертає `Django is running.`, `/db/` — `final-project-db…rds.amazonaws.com`, PostgreSQL 17.9. Інстанс RDS не публічний і зашифрований; єдине вхідне правило його security group — TCP 5432 від security group кластера EKS.
+- **Видалення**: перший `terraform destroy` завис на namespace `monitoring`. `helm uninstall` видалив prometheus-operator одночасно з ресурсом `Prometheus`, тож фіналізатор `monitoring.coreos.com/status-cleanup` на ньому ніхто не зняв. Тепер модуль `monitoring` містить `terraform_data.prometheus_cleanup`: під час `destroy` він першим видаляє ресурси `Prometheus`, поки оператор ще працює. Повторна перевірка: `terraform destroy -target=module.monitoring` пройшов за 2,5 хвилини без ручних дій.
 - **Моніторинг**: Prometheus збирає метрики apiserver, kubelet, node-exporter, kube-state-metrics, CoreDNS, Grafana й себе самого; у Grafana видно навантаження за namespace і подами.
 - **HPA**: під навантаженням із 4 подів `busybox` (нескінченний `wget` на сервіс `django-app`) CPU піднявся до 227% від requests, і HPA за 15 секунд збільшив кількість подів 2 → 4 → 6 (максимум).
 - **Cluster Autoscaler, scale-down**: після розгортання одна з трьох нод була завантажена на 15% CPU, тому Cluster Autoscaler злив її (drain) і прибрав — лишилося 2 ноди.
-- **Cluster Autoscaler, scale-up**: тестовий Deployment із 3 подів по 900m CPU не вмістився на двох нодах (2 поди `Pending`); Cluster Autoscaler збільшив групу нод 2 → 4, і за хвилину всі поди перейшли в `Running`. Після видалення тестового Deployment зайві ноди знову прибираються.
+- **Cluster Autoscaler, scale-up**: тестовий Deployment із 3 подів по 900m CPU не вмістився на двох нодах (2 поди `Pending`); Cluster Autoscaler збільшив групу нод 2 → 4, і за хвилину всі поди перейшли в `Running`. Після зняття навантаження й видалення тестового Deployment HPA повернув 2 поди, а Cluster Autoscaler — 2 ноди (за ~10 хвилин).
 
 ### Скриншоти
 
@@ -231,10 +232,14 @@ kubectl logs -n kube-system deploy/cluster-autoscaler-aws-cluster-autoscaler --t
 
 > ⚠️ Невикористані ресурси AWS коштують грошей (EKS, NAT Gateway, RDS, балансувальники). Після перевірки обов'язково видаліть інфраструктуру.
 
-Звичайний `terraform destroy` видалив би й S3-бакет та DynamoDB-таблицю, у яких лежить сам стейт. Щоб бекенд лишився, спочатку приберіть його зі стейту, а потім видаліть решту:
+Звичайний `terraform destroy` видалив би й S3-бакет та DynamoDB-таблицю, у яких лежить сам стейт. Щоб бекенд лишився, спочатку приберіть його зі стейту.
+
+Далі видаліть Helm-релізи. Під час видалення Application Argo CD прибирає ресурси застосунку (зокрема балансувальник), а разом із релізами й namespace зникають томи EBS. Якщо VPC почне видалятися раніше, ніж AWS прибере балансувальник, `destroy` зупиниться на `DependencyViolation`.
 
 ```sh
 terraform state rm module.s3_backend
+terraform destroy -target=module.argo_cd -target=module.jenkins -target=module.monitoring
+kubectl get svc,pvc -A        # не має лишитися LoadBalancer і PVC
 terraform destroy
 ```
 

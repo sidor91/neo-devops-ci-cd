@@ -41,3 +41,29 @@ resource "helm_release" "kube_prometheus_stack" {
   timeout = 900
   wait    = true
 }
+
+# prometheus-operator ставить на ресурс Prometheus фіналізатор monitoring.coreos.com/status-cleanup
+# і знімає його лише сам. helm uninstall видаляє оператора одночасно з цим ресурсом, тож фіналізатор
+# лишається, а namespace monitoring назавжди зависає в Terminating.
+# Цей ресурс залежить від релізу, тому під час destroy видаляється першим: поки оператор ще працює,
+# видаляє ресурси Prometheus і чекає, доки оператор зніме фіналізатор.
+resource "terraform_data" "prometheus_cleanup" {
+  input = {
+    cluster_name = var.cluster_name
+    region       = var.region
+    namespace    = helm_release.kube_prometheus_stack.namespace
+  }
+
+  provisioner "local-exec" {
+    when        = destroy
+    interpreter = ["/bin/sh", "-c"]
+    command     = <<-EOT
+      set -eu
+      KUBECONFIG="$(mktemp)"
+      export KUBECONFIG
+      trap 'rm -f "$KUBECONFIG"' EXIT
+      aws eks update-kubeconfig --region "${self.input.region}" --name "${self.input.cluster_name}" >/dev/null
+      kubectl delete prometheuses.monitoring.coreos.com --all -n "${self.input.namespace}" --wait=true --timeout=5m --ignore-not-found
+    EOT
+  }
+}

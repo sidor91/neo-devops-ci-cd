@@ -26,3 +26,13 @@ variable "prometheus_storage_size" {
   type        = string
   default     = "10Gi"
 }
+
+variable "cluster_name" {
+  description = "Назва кластера EKS (потрібна для очищення ресурсів Prometheus під час destroy)"
+  type        = string
+}
+
+variable "region" {
+  description = "Регіон кластера EKS"
+  type        = string
+}
