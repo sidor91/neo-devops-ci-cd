@@ -1,0 +1,114 @@
+// CI-частина конвеєра: збирає Django-образ з final-project/Django, пушить його в ECR
+// і записує новий тег у values.yaml GitOps-репозиторію. Далі зміни підхоплює Argo CD.
+//
+// Параметри ECR_REPOSITORY, GITOPS_REPO_URL, GITOPS_BRANCH і GITOPS_VALUES_FILE
+// задає job, створений Terraform через JCasC (modules/jenkins/values.yaml).
+pipeline {
+  agent {
+    kubernetes {
+      yaml '''
+apiVersion: v1
+kind: Pod
+spec:
+  # ServiceAccount із IAM-роллю (EKS Pod Identity) для push в ECR
+  serviceAccountName: jenkins-agent
+  containers:
+    - name: kaniko
+      image: gcr.io/kaniko-project/executor:v1.24.0-debug
+      command: ["/busybox/cat"]
+      tty: true
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 1536Mi
+    - name: git
+      image: alpine/git:2.56.1
+      command: ["cat"]
+      tty: true
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+'''
+    }
+  }
+
+  options {
+    disableConcurrentBuilds()
+    timeout(time: 30, unit: 'MINUTES')
+    buildDiscarder(logRotator(numToKeepStr: '20'))
+  }
+
+  stages {
+    stage('Prepare') {
+      steps {
+        script {
+          // Унікальний тег: номер збірки + короткий SHA коміту
+          env.IMAGE_TAG = "${env.BUILD_NUMBER}-${env.GIT_COMMIT.substring(0, 7)}"
+        }
+        echo "Образ: ${params.ECR_REPOSITORY}:${env.IMAGE_TAG}"
+      }
+    }
+
+    stage('Build & Push') {
+      steps {
+        container(name: 'kaniko', shell: '/busybox/sh') {
+          sh '''#!/busybox/sh
+            set -eu
+            # Kaniko бере облікові дані ECR з ролі пода через docker-credential-ecr-login
+            echo '{"credsStore":"ecr-login"}' > /kaniko/.docker/config.json
+            /kaniko/executor \
+              --context "$WORKSPACE/final-project/Django" \
+              --dockerfile "$WORKSPACE/final-project/Django/Dockerfile" \
+              --destination "$ECR_REPOSITORY:$IMAGE_TAG" \
+              --destination "$ECR_REPOSITORY:latest"
+          '''
+        }
+      }
+    }
+
+    stage('Update GitOps repo') {
+      steps {
+        container('git') {
+          withCredentials([usernamePassword(credentialsId: 'github-token',
+                                            usernameVariable: 'GIT_USERNAME',
+                                            passwordVariable: 'GIT_TOKEN')]) {
+            sh '''
+              set -eu
+              rm -rf gitops
+              git clone --depth 1 --branch "$GITOPS_BRANCH" "$GITOPS_REPO_URL" gitops
+              cd gitops
+
+              # Оновлюємо лише image.tag (єдиний ключ tag з відступом у два пробіли)
+              sed -i -E "s|^(  tag: ).*|\\1\\"$IMAGE_TAG\\"|" "$GITOPS_VALUES_FILE"
+              grep -n '^  tag:' "$GITOPS_VALUES_FILE"
+
+              git config user.name "Jenkins CI"
+              git config user.email "jenkins@ci.local"
+              git add "$GITOPS_VALUES_FILE"
+              if git diff --cached --quiet; then
+                echo "Тег уже актуальний, комітити нічого"
+                exit 0
+              fi
+              git commit -m "chore(django-app): image tag $IMAGE_TAG (Jenkins build #$BUILD_NUMBER)"
+
+              # Токен передається через credential helper і не потрапляє в URL чи лог
+              git -c credential.helper= \
+                  -c credential.helper='!f() { echo "username=$GIT_USERNAME"; echo "password=$GIT_TOKEN"; }; f' \
+                  push origin "HEAD:$GITOPS_BRANCH"
+            '''
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      echo "Готово: ${params.ECR_REPOSITORY}:${env.IMAGE_TAG} записано в ${params.GITOPS_REPO_URL} (${params.GITOPS_BRANCH}). Argo CD синхронізує кластер."
+    }
+  }
+}
