@@ -1,185 +1,260 @@
-# Домашнє завдання 10 · Універсальний Terraform-модуль для баз даних
+# Фінальний проєкт · DevOps CI/CD
 
-До інфраструктури [уроку 8–9](../lesson-8-9/) (VPC, ECR, EKS, Jenkins, Argo CD) додано модуль [`modules/rds`](modules/rds/). Він створює базу PostgreSQL або MySQL, і тип бази задає один прапор:
+Інфраструктура в AWS, повністю описана Terraform: мережа, кластер Kubernetes, база даних, реєстр образів, CI/CD і моніторинг. Застосунок — Django з [уроку 4](../lesson-4/), який працює в EKS і зберігає дані в Amazon RDS.
 
-- `use_aurora = false` — один інстанс RDS (`aws_db_instance`);
-- `use_aurora = true` — Aurora Cluster з інстансом-writer (`aws_rds_cluster` + `aws_rds_cluster_instance`).
+| Компонент | Що робить | Де описано |
+|---|---|---|
+| **VPC** | 3 публічні й 3 приватні підмережі в `us-west-2a/b/c`, Internet Gateway, NAT Gateway | [`modules/vpc`](modules/vpc/) |
+| **EKS** | Кластер Kubernetes, ноди `c7i-flex.large` у приватних підмережах, EBS CSI, metrics-server, Cluster Autoscaler | [`modules/eks`](modules/eks/) |
+| **RDS** | PostgreSQL 17 у приватних підмережах; прапор `use_aurora` перемикає на Aurora | [`modules/rds`](modules/rds/) |
+| **ECR** | Репозиторій Docker-образів Django зі скануванням під час push | [`modules/ecr`](modules/ecr/) |
+| **Jenkins** | Збирає образ через Kaniko, пушить в ECR, оновлює тег у GitOps-репозиторії | [`modules/jenkins`](modules/jenkins/), [`Django/Jenkinsfile`](Django/Jenkinsfile) |
+| **Argo CD** | Стежить за GitOps-репозиторієм і синхронізує застосунок у кластері | [`modules/argo_cd`](modules/argo_cd/) |
+| **Prometheus + Grafana** | Метрики кластера, нод, подів і HPA; готові дашборди | [`modules/monitoring`](modules/monitoring/) |
+| **S3 + DynamoDB** | Віддалений стейт Terraform і блокування | [`modules/s3-backend`](modules/s3-backend/) |
 
-В обох режимах модуль сам створює DB Subnet Group, Security Group і Parameter Group з параметрами `max_connections`, `log_statement`, `work_mem`. Engine, версія, клас інстансу й Multi-AZ задаються змінними.
+## Архітектура
 
-**Повний опис модуля — змінні, виводи, приклади й те, як змінити тип бази, — у [modules/rds/README.md](modules/rds/README.md).**
-
-## Приклад використання
-
-Так модуль підключено в [`main.tf`](main.tf): база в приватних підмережах VPC, доступна лише зсередини VPC, зокрема з подів EKS.
-
-```hcl
-module "rds" {
-  source = "./modules/rds"
-
-  providers = {
-    aws    = aws.vpc
-    random = random
-  }
-
-  name           = "lesson-10-db"
-  use_aurora     = var.use_aurora        # false — RDS, true — Aurora
-  engine         = var.db_engine         # postgres | mysql
-  engine_version = var.db_engine_version # null — 17 для postgres, 8.0 для mysql
-  instance_class = var.db_instance_class # null — db.t3.micro (RDS) / db.t4g.medium (Aurora)
-  multi_az       = var.db_multi_az
-
-  db_name  = "django"
-  username = "django"
-
-  vpc_id              = module.vpc.vpc_id
-  subnet_ids          = module.vpc.private_subnets
-  allowed_cidr_blocks = [local.vpc_cidr_block]
-
-  parameters = {
-    max_connections = "150"
-  }
-
-  tags = {
-    Project = "lesson-10"
-  }
-}
+```text
+                          GitHub
+        neo-devops-ci-cd (код)      neo-devops-gitops (Helm-чарт)
+               │  poll SCM                  ▲  push image.tag     │ watch
+               ▼                            │                     ▼
+┌──────────────────────────── EKS: final-project-eks ─────────────────────────────┐
+│  jenkins ── агент Kaniko ── push ──► ECR final-project-ecr                       │
+│                                                                                   │
+│  argocd ── sync ──► django-app: Deployment + HPA (2–6 подів) + Service LB ◄── інтернет
+│                                   │                                               │
+│  monitoring: Prometheus ◄─ scrape ─ node-exporter, kube-state-metrics, kubelet    │
+│              Grafana ──► Prometheus                                               │
+│  kube-system: Cluster Autoscaler (2–4 ноди), metrics-server, EBS CSI              │
+└───────────────────────────────────┼───────────────────────────────────────────────┘
+                                    │ TCP 5432, лише з security group кластера
+                                    ▼
+                    RDS PostgreSQL final-project-db (приватні підмережі)
 ```
 
-Режим перемикається без редагування коду, через змінні кореня:
+CI/CD-цикл:
 
-```sh
-terraform apply                                          # PostgreSQL 17 на RDS db.t3.micro
-terraform apply -var use_aurora=true                     # Aurora PostgreSQL 17, writer db.t4g.medium
-terraform apply -var db_engine=mysql                     # MySQL 8.0 на RDS
-terraform apply -var use_aurora=true -var db_multi_az=true                    # Aurora + reader
-terraform apply -var use_aurora=true -var db_instance_class=db.serverless     # Aurora Serverless v2
-```
+1. Коміт у гілку `final-project` репозиторію [neo-devops-ci-cd](https://github.com/sidor91/neo-devops-ci-cd/tree/final-project).
+2. Jenkins (job `django-app-ci`, poll SCM раз на 5 хвилин) запускає [`Django/Jenkinsfile`](Django/Jenkinsfile): Kaniko збирає образ з [`Django/`](Django/) і пушить його в ECR з тегом `<номер збірки>-<короткий SHA>`.
+3. Jenkins записує цей тег у `charts/django-app/values.yaml` GitOps-репозиторію [neo-devops-gitops](https://github.com/sidor91/neo-devops-gitops) і пушить коміт.
+4. Argo CD помічає коміт і оновлює Deployment у namespace `django-app`.
+
+Адресу RDS, назву бази й користувача Terraform передає в Argo CD Application як Helm-параметри, а пароль — у Kubernetes Secret. Тому GitOps-репозиторій не містить ні номера акаунта, ні облікових даних.
+
+## Безпека
+
+- **Мережа.** Ноди EKS і база — у приватних підмережах, вихід в інтернет через NAT Gateway. Публічний лише LoadBalancer застосунку Django.
+- **Security Groups.** Порт бази 5432 відкрито тільки для security group кластера EKS, яку EKS вішає на керовані ноди. Ні VPC загалом, ні інтернет до бази доступу не мають.
+- **Адмінські інтерфейси.** Jenkins, Argo CD, Grafana і Prometheus — сервіси `ClusterIP`, доступні лише через `kubectl port-forward` користувачу з доступом до кластера.
+- **IAM за принципом найменших привілеїв** через EKS Pod Identity, без ключів доступу в подах:
+  - агенти Jenkins можуть пушити лише в репозиторій ECR проєкту;
+  - Cluster Autoscaler змінює лише Auto Scaling Group з тегом цього кластера;
+  - драйвер EBS CSI має керовану політику `AmazonEBSCSIDriverPolicy`.
+- **Доступ до кластера** — EKS access entries (режим `API`), адміністратор — той, хто створив кластер.
+- **Секрети.** Паролі бази, Jenkins і Grafana генерує Terraform (`random_password`), виводи позначені `sensitive`. Токен GitHub передається через `terraform.tfvars` (файл у `.gitignore`) і зберігається лише в Kubernetes Secret.
+- **Шифрування.** Сховище RDS зашифроване, стейт Terraform у S3 — з `encrypt = true`, образи в ECR скануються під час push.
+
+## Моніторинг і автомасштабування
+
+- **kube-prometheus-stack** у namespace `monitoring`: Prometheus Operator, Prometheus (метрики зберігаються 3 дні на томі gp3), Grafana, node-exporter і kube-state-metrics. Grafana одразу має дашборди *Kubernetes / Compute Resources / …*, *Node Exporter / Nodes* та інші.
+- Цілі control plane, якими керує AWS (etcd, scheduler, controller-manager), і kube-proxy вимкнено, щоб у Prometheus не було цілей у стані `down`.
+- **HPA** масштабує Django від 2 до 6 подів за CPU (поріг 70%), метрики дає аддон metrics-server.
+- **Cluster Autoscaler** масштабує групу нод від 2 до 4: додає ноду, коли поди не вміщуються (наприклад, під час збірки в Jenkins або коли HPA додає поди), і прибирає ноди, завантажені менше ніж на 50%.
 
 ## Структура
 
 ```text
-lesson-10/
-├── main.tf                 # Провайдери (AWS, Kubernetes, Helm) і модулі, зокрема module "rds"
-├── backend.tf              # Бекенд S3 + DynamoDB, ключ lesson-10/terraform.tfstate
-├── variables.tf            # Змінні інфраструктури та бази (use_aurora, db_engine, db_instance_class…)
-├── outputs.tf              # Виводи, зокрема db_endpoint, db_port, db_password
-├── Jenkinsfile             # Pipeline з уроку 8–9
+final-project/
+├── main.tf                 # Провайдери (AWS, Kubernetes, Helm) і підключення модулів
+├── backend.tf              # Бекенд S3 + DynamoDB, ключ final-project/terraform.tfstate
+├── import.tf               # Імпорт наявних S3-бакета і DynamoDB-таблиці в стейт
+├── variables.tf            # Змінні проєкту
+├── outputs.tf              # Виводи: адреси, паролі, команди port-forward
+├── terraform.tfvars.example
+│
 ├── modules/
-│   ├── s3-backend/         # S3-бакет і DynamoDB
-│   ├── vpc/                # VPC, підмережі, IGW, NAT, маршрути
+│   ├── s3-backend/         # S3-бакет і DynamoDB для стейтів
+│   ├── vpc/                # VPC, підмережі, Internet Gateway, NAT, маршрути
 │   ├── ecr/                # Репозиторій ECR
-│   ├── eks/                # Кластер EKS і драйвер EBS CSI
-│   ├── rds/                # ✅ Новий модуль бази даних
-│   │   ├── rds.tf          # aws_db_instance (use_aurora = false)
-│   │   ├── aurora.tf       # aws_rds_cluster, writer, readers, cluster parameter group (use_aurora = true)
-│   │   ├── shared.tf       # DB Subnet Group, Security Group, DB Parameter Group, пароль, версія
-│   │   ├── variables.tf    # Змінні з типами, описами й значеннями за замовчуванням
-│   │   ├── outputs.tf      # Endpoint, порт, облікові дані, ID ресурсів
-│   │   ├── README.md       # Документація модуля
-│   │   └── tests/          # terraform test з mock-провайдером
-│   ├── jenkins/            # Helm-реліз Jenkins
-│   └── argo_cd/            # Helm-реліз Argo CD і чарт з Application
-└── charts/
-    └── django-app/         # Helm-чарт застосунку
+│   ├── eks/                # Кластер, ноди, EBS CSI (aws_ebs_csi_driver.tf), Cluster Autoscaler
+│   ├── rds/                # RDS або Aurora, Subnet Group, Security Group, Parameter Group
+│   ├── jenkins/            # Helm-реліз Jenkins, IAM-роль агентів, job через JCasC
+│   ├── argo_cd/            # Helm-реліз Argo CD і чарт charts/ з Application і репозиторієм
+│   └── monitoring/         # Helm-реліз kube-prometheus-stack (Prometheus, Grafana)
+│
+├── charts/
+│   └── django-app/         # Helm-чарт застосунку: Deployment, Service, ConfigMap, HPA
+│
+└── Django/
+    ├── app/                # Код Django (config/, manage.py, requirements.txt)
+    ├── Dockerfile
+    ├── Jenkinsfile         # Pipeline: Kaniko → ECR → GitOps-репозиторій
+    └── docker-compose.yaml # Локальний запуск з PostgreSQL і Nginx
 ```
 
-Від уроку 8–9 змінилися лише імена (`lesson-10`, `lesson-10-ecr`, `lesson-10-eks`), ключ стейту і гілка, яку збирає Jenkins (`lesson-db-module`). Як працює CI/CD з Jenkins і Argo CD, описано в [README уроку 8–9](../lesson-8-9/README.md).
+Чарт `charts/django-app` — копія чарта з GitOps-репозиторію, звідки його бере Argo CD.
 
 ## Вимоги
 
-- Terraform ≥ 1.10 (перевірено на 1.17.2), AWS CLI v2.
-- Облікові дані AWS з правами на S3 і DynamoDB (стейт), EC2/VPC і RDS. Для повного стека також потрібні права на IAM, ECR та EKS.
-- Бакет `neo-devops-tfstate-e7d16225c574d2f8` і таблиця `terraform-locks` уже створені на попередніх уроках. Якщо їх немає, створіть їх, як описано в [README уроку 7](../lesson-7/README.md#перший-запуск-бекенд-стейтів).
+- Terraform ≥ 1.10 (перевірено на 1.17.2), AWS CLI v2, kubectl, Helm 3 (лише для `helm lint`).
+- Користувач AWS з правами на S3, DynamoDB, EC2/VPC, IAM, ECR, EKS і RDS. Перевірялося під користувачем з `AdministratorAccess` (профіль `AWS_PROFILE=neo-admin`). Хто створив кластер, той стає його адміністратором у EKS, тож `kubectl` і `terraform destroy` запускайте від того самого користувача.
+- Квота On-Demand Standard vCPU у `us-west-2` — щонайменше 8 (4 ноди по 2 vCPU).
+- GitHub fine-grained token з правом **Contents: Read and write** на репозиторій `neo-devops-gitops`.
 
-## Перевірка модуля без AWS
+## Розгортання
 
-```sh
-cd lesson-10/modules/rds
-terraform init
-terraform test
-```
-
-`terraform test` з mock-провайдером перевіряє 6 сценаріїв: RDS за замовчуванням, Aurora, Aurora з reader, Serverless v2, MySQL з перевизначеним параметром і заборону `db.serverless` без Aurora.
-
-## Запуск лише бази (VPC + RDS)
-
-Щоб перевірити модуль, не потрібно піднімати EKS, Jenkins і Argo CD: досить VPC і бази.
+### 1. Підготовка середовища
 
 ```sh
-cd lesson-10
-export TF_VAR_ecr_access_principal_arn="$(aws sts get-caller-identity --query Arn --output text)"
-export TF_VAR_github_token="unused"   # потрібен лише модулю jenkins, який тут не створюється
+cd final-project
+cp terraform.tfvars.example terraform.tfvars   # вписати ARN користувача IAM і токен GitHub
 
 terraform init
 terraform fmt -check -recursive
 terraform validate
-
-# 1. Звичайний RDS
-terraform apply -target=module.vpc -target=module.rds
-terraform output db_type db_engine db_endpoint db_parameter_group_name
-
-# 2. Той самий модуль в режимі Aurora: інстанс RDS видаляється, створюються кластер і writer
-terraform apply -target=module.vpc -target=module.rds -var use_aurora=true
-terraform output db_type db_engine db_endpoint db_reader_endpoint db_cluster_parameter_group_name
+terraform plan
 ```
 
-RDS створюється приблизно за 10 хвилин, Aurora — за 10–15 хвилин. На акаунті AWS Free plan Aurora не створиться: див. [результати перевірки](#результати-перевірки). Перевірка параметрів:
+Бакет `neo-devops-tfstate-e7d16225c574d2f8` і таблиця `terraform-locks` у `eu-central-1` уже існують, тож `terraform init` одразу підключає бекенд S3, а `import.tf` додає їх у стейт проєкту. Якщо їх немає (наприклад, після повного `terraform destroy`), див. [Перший запуск з нуля](#перший-запуск-з-нуля).
+
+### 2. Розгортання інфраструктури
 
 ```sh
-aws rds describe-db-parameters --region us-west-2 \
-  --db-parameter-group-name "$(terraform output -raw db_parameter_group_name)" --source user \
-  --query 'Parameters[].[ParameterName,ParameterValue,ApplyMethod]' --output table
+terraform apply
+$(terraform output -raw kubeconfig_command)
+
+kubectl get all -n jenkins
+kubectl get all -n argocd
+kubectl get all -n monitoring
+kubectl get all -n django-app
 ```
 
-База доступна лише з VPC. Підключитися до неї можна з пода в кластері EKS:
+`apply` триває близько 30 хвилин: найдовше створюються кластер EKS (~10 хв), RDS (~10 хв) і перший старт Jenkins з плагінами.
+
+### 3. Перевірка доступності
 
 ```sh
-kubectl run psql --rm -it --image=postgres:17 --restart=Never -- \
-  psql "host=$(terraform output -raw db_endpoint) dbname=django user=django password=$(terraform output -raw db_password) sslmode=require"
+# Jenkins: http://localhost:8080, логін admin
+terraform output -raw jenkins_admin_password
+kubectl port-forward svc/jenkins 8080:8080 -n jenkins
+
+# Argo CD: https://localhost:8081 (самопідписаний сертифікат), логін admin
+terraform output -raw argocd_admin_password
+kubectl port-forward svc/argocd-server 8081:443 -n argocd
+
+# Застосунок Django: публічний LoadBalancer
+eval "$(terraform output -raw django_url_command)"   # http://<hostname>/ і http://<hostname>/db/
 ```
 
-## Повний стек
+У Jenkins запустіть job `django-app-ci` (або дочекайтеся poll SCM). Після збірки в GitOps-репозиторії з'являється коміт від `Jenkins CI`, Argo CD синхронізує застосунок, і поди Django переходять у `Running`. Сторінка `/db/` показує адресу бази — endpoint RDS.
 
-Повний запуск з EKS, Jenkins і Argo CD такий самий, як в [уроці 8–9](../lesson-8-9/README.md#1-застосування-terraform): `terraform plan` і `terraform apply` без `-target`. Справжній токен GitHub передається в `TF_VAR_github_token`.
+### 4. Моніторинг і перевірка метрик
+
+```sh
+# Grafana: http://localhost:3000, логін admin
+terraform output -raw grafana_admin_password
+kubectl port-forward svc/grafana 3000:80 -n monitoring
+
+# Prometheus (за потреби): http://localhost:9090
+kubectl port-forward svc/kube-prometheus-stack-prometheus 9090:9090 -n monitoring
+```
+
+У Grafana: **Dashboards → Kubernetes / Compute Resources / Namespace (Pods)**, namespace `django-app` — CPU і пам'ять подів застосунку; **Node Exporter / Nodes** — стан нод.
+
+Перевірка автомасштабування:
+
+```sh
+kubectl get hpa -n django-app
+kubectl run load --rm -it --image=busybox:1.37 --restart=Never -n django-app -- \
+  sh -c 'while true; do wget -q -O /dev/null http://django-app/; done'
+kubectl get hpa,pods -n django-app -w                       # кількість подів зростає
+kubectl logs -n kube-system deploy/cluster-autoscaler-aws-cluster-autoscaler --tail=20
+```
 
 ## Результати перевірки
 
-Перевірено 13.12.2026 в `us-west-2`, Terraform 1.17.2, провайдер AWS 6.75.0. Запускалися лише VPC і база: `-target=module.vpc -target=module.rds`.
+Перевірено 21.12.2026 в `us-west-2`: Terraform 1.17.2, провайдер AWS 6.75.0, EKS 1.37, профіль AWS з правами адміністратора.
 
-- **`terraform test`** у `modules/rds`: 6 із 6 сценаріїв пройшли.
-- **`use_aurora = false`**: модуль створив інстанс `lesson-10-db` (PostgreSQL 17.9, `db.t3.micro`, `gp3`, шифрування, без публічного доступу) за 9 хвилин. Разом з ним з'явилися:
-  - DB Subnet Group із трьох приватних підмереж;
-  - Security Group `lesson-10-db-sg`, що відкриває лише TCP 5432 для `10.0.0.0/16`;
-  - Parameter Group `lesson-10-db-postgres17` у стані `in-sync` з параметрами `max_connections=150` (static, `pending-reboot`), `log_statement=ddl` і `work_mem=4096` (dynamic, `immediate`).
-- **Перемикання на `use_aurora = true`**: `terraform plan` показав, що інстанс RDS видаляється, subnet group і security group лишаються ті самі, parameter group пересоздається із сімейством `aurora-postgresql17`, а створюються cluster parameter group, `aws_rds_cluster` і writer `db.t4g.medium`.
-- **Aurora на акаунті AWS Free plan**: `apply` видалив інстанс RDS, створив обидві parameter groups, але AWS відхилив `CreateDBCluster` з помилкою `FreeTierRestrictionError`. На Free plan Aurora дозволена лише в режимі [express configuration](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/CHAP_GettingStartedAurora.AuroraPostgreSQL.ExpressConfig.html) (`--with-express-configuration` в AWS CLI і CloudFormation), а провайдер Terraform AWS 6.75 цього параметра не підтримує. На акаунті з платним планом модуль створює кластер без змін у коді. Конфігурацію Aurora перевіряють `terraform plan` і `terraform test`.
-- Після перевірки всі ресурси видалено через `terraform destroy -target=module.rds -target=module.vpc`.
+- **`terraform apply`**: `4 imported, 66 added, 0 changed, 0 destroyed` — бакет і таблиця стейтів імпортовані, решта створена з нуля приблизно за 25 хвилин.
+- **Namespace `jenkins`, `argocd`, `monitoring`**: усі поди в стані `Running`, сервіси Jenkins, Argo CD, Grafana і Prometheus мають тип `ClusterIP`.
+- **Доступ через `kubectl port-forward`** з розділів 3–4: Jenkins (`:8080`), Argo CD (`:8081`, HTTPS), Grafana (`:3000`) і Prometheus (`:9090`) відповідають.
+- **CI/CD**: job `django-app-ci` у Jenkins пройшов усі стадії, образ `final-project-ecr:2-819435b` з'явився в ECR, Jenkins закомітив тег у GitOps-репозиторій, Argo CD показує `Synced` / `Healthy`, Deployment використовує цей образ.
+- **Застосунок і база**: `http://<LoadBalancer>/` повертає `Django is running.`, `/db/` — `final-project-db…rds.amazonaws.com`, PostgreSQL 17.9. Інстанс RDS не публічний і зашифрований; єдине вхідне правило його security group — TCP 5432 від security group кластера EKS.
+- **Моніторинг**: Prometheus збирає метрики apiserver, kubelet, node-exporter, kube-state-metrics, CoreDNS, Grafana й себе самого; у Grafana видно навантаження за namespace і подами.
+- **HPA**: під навантаженням із 4 подів `busybox` (нескінченний `wget` на сервіс `django-app`) CPU піднявся до 227% від requests, і HPA за 15 секунд збільшив кількість подів 2 → 4 → 6 (максимум).
+- **Cluster Autoscaler, scale-down**: після розгортання одна з трьох нод була завантажена на 15% CPU, тому Cluster Autoscaler злив її (drain) і прибрав — лишилося 2 ноди.
+- **Cluster Autoscaler, scale-up**: тестовий Deployment із 3 подів по 900m CPU не вмістився на двох нодах (2 поди `Pending`); Cluster Autoscaler збільшив групу нод 2 → 4, і за хвилину всі поди перейшли в `Running`. Після видалення тестового Deployment зайві ноди знову прибираються.
 
 ### Скриншоти
 
-Номер AWS-акаунта на скриншотах замінено на `<ACCOUNT_ID>`.
+Номер AWS-акаунта на скриншотах терміналу замінено на `<ACCOUNT_ID>`.
 
-**`use_aurora = false`: виводи Terraform та інстанс RDS**
+**`terraform apply` і виводи**
 
-![Інстанс RDS](docs/screenshots/01-rds-instance.png)
+![terraform apply](docs/screenshots/01-terraform-apply.png)
 
-**Parameter Group, DB Subnet Group і Security Group**
+**`kubectl get all -n jenkins` і `-n argocd`**
 
-![Спільні ресурси модуля](docs/screenshots/02-rds-shared.png)
+![Jenkins і Argo CD](docs/screenshots/02-kubectl-jenkins-argocd.png)
 
-**`terraform plan` при перемиканні на `use_aurora = true`**
+**`kubectl get all -n monitoring`**
 
-![План перемикання на Aurora](docs/screenshots/03-switch-plan.png)
+![Моніторинг](docs/screenshots/02-kubectl-monitoring.png)
 
-**`terraform apply` з `use_aurora = true` на акаунті Free plan**
+**Jenkins: pipeline `django-app-ci` (port-forward на `localhost:8080`)**
 
-![Обмеження Free plan для Aurora](docs/screenshots/04-aurora-free-plan.png)
+![Jenkins](docs/screenshots/03-jenkins-pipeline.png)
+
+**Argo CD: застосунок синхронізовано з комітом Jenkins у GitOps-репозиторії**
+
+![Argo CD](docs/screenshots/04-argocd-gitops.png)
+
+**Django працює з Amazon RDS; базу видно лише з кластера**
+
+![Django, RDS і безпека](docs/screenshots/05-django-rds-security.png)
+
+**Grafana: Kubernetes / Compute Resources / Namespace (Pods), `django-app` під навантаженням**
+
+![Grafana: django-app](docs/screenshots/06-grafana-django-app.png)
+
+**Grafana: Kubernetes / Compute Resources / Cluster**
+
+![Grafana: кластер](docs/screenshots/07-grafana-cluster.png)
+
+**Автомасштабування: HPA і Cluster Autoscaler**
+
+![Автомасштабування](docs/screenshots/08-autoscaling.png)
 
 ## Видалення ресурсів
 
+> ⚠️ Невикористані ресурси AWS коштують грошей (EKS, NAT Gateway, RDS, балансувальники). Після перевірки обов'язково видаліть інфраструктуру.
+
+Звичайний `terraform destroy` видалив би й S3-бакет та DynamoDB-таблицю, у яких лежить сам стейт. Щоб бекенд лишився, спочатку приберіть його зі стейту, а потім видаліть решту:
+
 ```sh
-terraform destroy -target=module.rds -target=module.vpc
+terraform state rm module.s3_backend
+terraform destroy
 ```
 
-Якщо запускався повний стек, спочатку видаліть Argo CD і Jenkins, як описано в [уроці 8–9](../lesson-8-9/README.md#4-видалення-ресурсів). Бакет і таблиця стейтів лишаються, бо їх використовують інші уроки.
+Наступний `terraform apply` знову імпортує бакет і таблицю через `import.tf`.
+
+### Перший запуск з нуля
+
+Якщо бакета й таблиці немає (їх видалив повний `terraform destroy`), спочатку створіть їх з локальним стейтом, а потім перенесіть стейт у S3:
+
+```sh
+cd final-project
+umask 077
+bootstrap_dir=$(mktemp -d)
+cp -R main.tf variables.tf outputs.tf terraform.tfvars .terraform.lock.hcl modules charts "$bootstrap_dir/"
+terraform -chdir="$bootstrap_dir" init
+terraform -chdir="$bootstrap_dir" apply -target=module.s3_backend
+cp backend.tf "$bootstrap_dir/"
+terraform -chdir="$bootstrap_dir" init -migrate-state -force-copy
+terraform init
+terraform apply
+```
+
+`import.tf` у тимчасову теку не копіюється: імпортувати ще нічого. Після міграції він лише підтверджує, що бакет і таблиця вже в стейті.
